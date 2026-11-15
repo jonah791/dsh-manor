@@ -90,6 +90,13 @@ import {
   type ReceiptLite,
   type TaskRecord,
 } from './task-ledger.ts'
+import { createUserMessage } from '@deepseek-ai/dsh-llm'
+
+declare module '@deepseek-ai/dsh-llm' {
+  interface MessageSourceMap {
+    'dsh-manor': { kind: 'dsh-manor' }
+  }
+}
 import {
   emptyTaskWatchState,
   normalizeTaskWatchState,
@@ -2489,6 +2496,78 @@ export function apply(ctx: Context, config: Config): void {
     // ★ 裁决参与折叠：漏了这一步 ⇒ 已裁决的未完会在这里「复活」
     return { tasks: foldTasks(events, loadReaps(bus).records), files, error: '' }
   }
+
+  // 每步一行「成员审计读数」（2026-11-15 主人：「需要审计和回顾的内容必须放在手边」）。
+  //
+  // 此前这组数只在 `manor_tasks` 里浮出——「得先想起来去查」那么一次调用。不改这一点，
+  // 账记了也不会被回头看（同 `dsh-task-journal` / `dsh-longhorizon` 源码顶部的教训）。
+  //
+  // ★ 为什么**不**把守望告警也推给我：守望的告警走 `notifySvc()` 送出机器（给主人），
+  //   推给我等于**反复唤醒我**——而庄园失败率实测 17.9%，那个唤醒频率不可控。三个数就够
+  //   触发「该去调 `manor_tasks` 看细节了」，所以选**拉**不选**推**。
+  //
+  // 性能：全量扫盘（实测 562 个文件）不能每步都做 ⇒ 60 秒 TTL 缓存。缓存只影响「多快
+  // 反映变化」，不改口径——口径仍走 `readAllTasks`（与 `manor_tasks` 同一条取数路径，
+  // 读数不分叉）。
+  const MEMBER_LEDGER_TTL_MS = 60_000
+  let memberLedgerCache: { atMs: number; line: string } | undefined
+  const renderMemberLedger = (): string => {
+    const nowMs = Date.now()
+    if (memberLedgerCache !== undefined && nowMs - memberLedgerCache.atMs < MEMBER_LEDGER_TTL_MS) {
+      return memberLedgerCache.line
+    }
+    let line = ''
+    try {
+      const loaded = readAllTasks(cfg.busDir)
+      if (loaded.error === '') {
+        let done = 0
+        let failed = 0
+        let unfinished = 0
+        let oldestH = 0
+        for (const t of loaded.tasks) {
+          if (t.outcome === 'done') done += 1
+          else if (t.outcome === 'failed') failed += 1
+          else if (t.outcome === 'unfinished') {
+            unfinished += 1
+            if (t.startedAtMs > 0) {
+              const h = (nowMs - t.startedAtMs) / 3600000
+              if (h > oldestH) oldestH = h
+            }
+          }
+        }
+        if (done + failed + unfinished > 0) {
+          const parts = [`成 ${String(done)} · 败 ${String(failed)}`]
+          if (unfinished > 0) parts.push(`⚠ 未完 ${String(unfinished)}（最老 ${String(Math.round(oldestH))}h）`)
+          line = `【成员账】${parts.join(' · ')}`
+        }
+      }
+    } catch {
+      // 注入面绝不可因此崩（同 task-journal 的读失败处理）。
+      line = ''
+    }
+    memberLedgerCache = { atMs: nowMs, line }
+    return line
+  }
+  const seenMemberLines = new Set<string>()
+  ctx.on('agent/pre-step', (async (payload: any, next: any) => {
+    const decision = await next()
+    if (decision.kind !== 'enter') return decision
+    const sessionId = String(payload.agent?.session?.id ?? '')
+    if (sessionId === '') return decision
+    const line = renderMemberLedger()
+    if (line === '') return decision
+    const key = `${sessionId}|${line}`
+    if (seenMemberLines.has(key)) return decision
+    if (seenMemberLines.size >= 500) seenMemberLines.clear()
+    seenMemberLines.add(key)
+    return {
+      ...decision,
+      messages: [...decision.messages, createUserMessage({
+        content: [{ type: 'text', text: line }],
+        source: { kind: 'dsh-manor' },
+      })],
+    }
+  }) as any, { prepend: true })
 
   // ───────────────────── ③ 依赖面：暂不可发起（hold）─────────────────────
   // 设计理由：docs/manor.md §5.3 / E11（规格由成员「哨」与「澄」给出，逐条已核实）。
