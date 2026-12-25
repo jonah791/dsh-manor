@@ -12,7 +12,7 @@
 
 <p align="center">
   <a href="https://github.com/jonah791/manor"><img src="https://img.shields.io/badge/version-0.2.0-blue" alt="version"></a>
-  <img src="https://img.shields.io/badge/License-MIT-green" alt="license">
+  <img src="https://img.shields.io/badge/License-PolyForm_Noncommercial_1.0.0-orange" alt="license">
   <img src="https://img.shields.io/badge/TypeScript-3178C6" alt="TypeScript">
   <img src="https://img.shields.io/badge/tests-3%20passed-brightgreen" alt="tests">
 </p>
